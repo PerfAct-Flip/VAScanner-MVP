@@ -241,6 +241,7 @@
   --restart unless-stopped \\
   -e BACKEND_URL=${backendUrl} \\
   -e AGENT_NAME=${agentName} \\
+  -e STATE_PATH=/data/credentials.json \\
   -v ${volumeName}:/data \\
   ${imageName}`;
 
