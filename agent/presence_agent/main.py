@@ -123,7 +123,13 @@ def handle_openvas(client: BackendClient, cfg: Config, job: dict) -> None:
             try:
                 findings = with_retry(
                     lambda: ssh_audit.audit_host(
-                        host, cred["username"], cred["secret"], cred.get("port"), cfg.ssh_audit_timeout_seconds
+                        host,
+                        cred["username"],
+                        cred["secret"],
+                        cred.get("port"),
+                        cfg.ssh_audit_timeout_seconds,
+                        auth_method=cred.get("auth_method") or "password",
+                        key_phrase=cred.get("key_phrase"),
                     )
                 )
             except Exception as exc:

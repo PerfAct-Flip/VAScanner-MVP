@@ -55,11 +55,35 @@ class AssetOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+CredentialAuthMethod = Literal["password", "key"]
+
+
 class CredentialCreate(BaseModel):
     type: Literal["ssh", "winrm", "snmp"]
     username: str
     secret: str
+    auth_method: CredentialAuthMethod = "password"
+    key_phrase: str | None = None
     port: int | None = None
+
+    @model_validator(mode="after")
+    def validate_fields(self):
+        self.username = self.username.strip()
+        if not self.username:
+            raise ValueError("username is required.")
+        if self.port is not None and not (1 <= self.port <= 65535):
+            raise ValueError("port must be between 1 and 65535.")
+        if self.auth_method == "key" and self.type != "ssh":
+            raise ValueError("auth_method 'key' is only valid for 'ssh' credentials.")
+        if self.key_phrase and (self.type != "ssh" or self.auth_method != "key"):
+            raise ValueError("key_phrase is only valid for SSH key credentials.")
+        if self.auth_method == "key":
+            self.secret = self.secret.strip()
+            if not self.secret:
+                raise ValueError("SSH private key cannot be empty.")
+        elif not self.secret:
+            raise ValueError("secret cannot be empty.")
+        return self
 
 
 class ScanCreate(BaseModel):
@@ -90,7 +114,10 @@ class ScanCreate(BaseModel):
             if self.agent_id is not None:
                 raise ValueError("agent_id is only valid for internal scans.")
             if self.credentials:
-                raise ValueError("credentials are only used by internal scans.")
+                if self.engines is not None and "openvas" not in self.engines:
+                    raise ValueError("credentials are only used when the 'openvas' engine is selected.")
+                if any(c.type != "ssh" for c in self.credentials):
+                    raise ValueError("External OpenVAS scans currently support 'ssh' credentials only.")
             if not self.asset_ids:
                 raise ValueError("asset_ids must contain at least one asset id.")
             if self.engines is not None and "discover" in self.engines:
@@ -281,9 +308,11 @@ class JobTargetOut(BaseModel):
 
 class JobCredentialOut(BaseModel):
     type: str
+    auth_method: str = "password"
     username: str
     secret: str
-    port: int | None
+    key_phrase: str | None = None
+    port: int | None = None
 
 
 class JobOut(BaseModel):

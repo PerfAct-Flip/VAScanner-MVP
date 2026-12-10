@@ -1,3 +1,4 @@
+import io
 import re
 
 import paramiko
@@ -36,9 +37,37 @@ def _parse_effective_sshd_config(text: str) -> dict[str, str]:
     return config
 
 
-def audit_host(host: str, username: str, secret: str, port: int | None, timeout: int) -> list[dict]:
-    """Connects over SSH with a password and runs a small, fixed set of
-    read-only checks. This is a lightweight purpose-built auditor, not a
+def _load_private_key(private_key: str, key_phrase: str | None) -> paramiko.PKey:
+    """Loads a PEM/OpenSSH private key across supported key algorithms."""
+    key_classes = [
+        cls
+        for name in ("Ed25519Key", "ECDSAKey", "RSAKey", "DSSKey")
+        if (cls := getattr(paramiko, name, None)) is not None
+    ]
+    last_exc: Exception | None = None
+    for key_cls in key_classes:
+        try:
+            return key_cls.from_private_key(io.StringIO(private_key), password=key_phrase or None)
+        except paramiko.PasswordRequiredException as exc:
+            raise paramiko.AuthenticationException("SSH private key requires a passphrase.") from exc
+        except paramiko.SSHException as exc:
+            last_exc = exc
+    raise paramiko.AuthenticationException(
+        f"Invalid SSH private key or wrong passphrase{f': {last_exc}' if last_exc else '.'}"
+    )
+
+
+def audit_host(
+    host: str,
+    username: str,
+    secret: str,
+    port: int | None,
+    timeout: int,
+    auth_method: str = "password",
+    key_phrase: str | None = None,
+) -> list[dict]:
+    """Connects over SSH (password or private key) and runs a small, fixed set
+    of read-only checks. This is a lightweight purpose-built auditor, not a
     replacement for a real vulnerability scanner (OpenVAS/GVM) — it checks
     a handful of concrete, high-signal misconfigurations rather than
     matching against a CVE database. Several checks only produce a finding
@@ -46,16 +75,23 @@ def audit_host(host: str, username: str, secret: str, port: int | None, timeout:
     rather than failing the whole audit."""
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connect_kwargs: dict = {
+        "hostname": host,
+        "port": port or 22,
+        "username": username,
+        "timeout": timeout,
+        "banner_timeout": timeout,
+        "auth_timeout": timeout,
+        "look_for_keys": False,
+        "allow_agent": False,
+    }
+    if auth_method == "key":
+        connect_kwargs["pkey"] = _load_private_key(secret, key_phrase)
+    else:
+        connect_kwargs["password"] = secret
+
     try:
-        client.connect(
-            hostname=host,
-            port=port or 22,
-            username=username,
-            password=secret,
-            timeout=timeout,
-            banner_timeout=timeout,
-            auth_timeout=timeout,
-        )
+        client.connect(**connect_kwargs)
     except paramiko.AuthenticationException:
         raise  # wrong credentials — deterministic, retrying changes nothing
     except (OSError, paramiko.SSHException) as exc:

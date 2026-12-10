@@ -18,7 +18,7 @@ from app.models import (
     normalize_severity,
 )
 from app.scanning.common import update_scan_status, utcnow
-from app.scanning.crypto import decrypt_secret
+from app.scanning.crypto import decode_credential_secret, decrypt_secret
 from app.schemas import (
     AgentOut,
     AgentRegisterIn,
@@ -158,10 +158,18 @@ def _build_job_out(se: ScanEngine, db: Session) -> JobOut:
     credentials: list[JobCredentialOut] = []
     if se.engine == "openvas":
         creds = db.query(Credential).filter_by(scan_id=se.scan_id).all()
-        credentials = [
-            JobCredentialOut(type=c.type, username=c.username, secret=decrypt_secret(c.secret_encrypted), port=c.port)
-            for c in creds
-        ]
+        for c in creds:
+            secret, key_phrase = decode_credential_secret(decrypt_secret(c.secret_encrypted))
+            credentials.append(
+                JobCredentialOut(
+                    type=c.type,
+                    auth_method=c.auth_method or "password",
+                    username=c.username,
+                    secret=secret,
+                    key_phrase=key_phrase,
+                    port=c.port,
+                )
+            )
 
     return JobOut(scan_engine_id=se.id, scan_id=se.scan_id, engine=se.engine, targets=targets, credentials=credentials)
 

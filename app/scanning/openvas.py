@@ -3,7 +3,7 @@ import time
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import Asset, Finding, ScanEngine, normalize_severity
+from app.models import Asset, Credential, Finding, ScanEngine, normalize_severity
 from app.scanning.common import (
     already_succeeded_targets,
     is_cancelled,
@@ -12,6 +12,7 @@ from app.scanning.common import (
     utcnow,
     validate_target,
 )
+from app.scanning.crypto import decode_credential_secret, decrypt_secret
 from app.scanning.errors import humanize_exception
 
 
@@ -137,6 +138,35 @@ class _Canceled(Exception):
     pass
 
 
+def _create_ssh_credential(gmp, cred: Credential, scan_id: int, asset_id: int) -> str:
+    """Creates a scan-scoped SSH credential in gvmd and returns its UUID."""
+    secret, key_phrase = decode_credential_secret(decrypt_secret(cred.secret_encrypted))
+    cred_types = gmp.types.CredentialType
+    name = f"SSH-{scan_id}-{asset_id}-{cred.id}-{int(time.time())}"
+
+    if (cred.auth_method or "password") == "key":
+        kwargs = {
+            "name": name,
+            "credential_type": cred_types.USERNAME_SSH_KEY,
+            "login": cred.username,
+            "private_key": secret,
+        }
+        if key_phrase:
+            kwargs["key_phrase"] = key_phrase
+        res = gmp.create_credential(**kwargs)
+    else:
+        res = gmp.create_credential(
+            name=name,
+            credential_type=cred_types.USERNAME_PASSWORD,
+            login=cred.username,
+            password=secret,
+        )
+
+    if res.get("status") != "201":
+        raise Exception(f"OpenVAS create_credential failed: {res.get('status_text')}")
+    return res.xpath("//@id")[0]
+
+
 def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, db) -> None:
     from gvm.connections import UnixSocketConnection
     from gvm.protocols.gmp import Gmp
@@ -146,6 +176,13 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
         from gvm.protocols.gmp.requests.v224 import AliveTest
     except ImportError:
         AliveTest = None
+
+    ssh_cred = (
+        db.query(Credential)
+        .filter_by(scan_id=scan_id, type="ssh")
+        .order_by(Credential.id)
+        .first()
+    )
 
     _wait_for_openvas_socket(se, db)
 
@@ -159,64 +196,82 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
         config_id = _get_scan_config_id(gmp)
         scanner_id = _get_scanner_id(gmp)
 
-        se.progress = f"Creating OpenVAS target {target}..."
-        se.progress_pct = 10
-        db.commit()
+        ssh_cred_id: str | None = None
+        if ssh_cred is not None:
+            se.progress = f"Configuring SSH credential for {target}..."
+            se.progress_pct = 8
+            db.commit()
+            ssh_cred_id = _create_ssh_credential(gmp, ssh_cred, scan_id, asset_id)
 
-        kwargs = dict(name=f"Target-{target}-{scan_id}-{asset_id}", hosts=[target], port_list_id=port_list_id)
-        if AliveTest is not None:
-            kwargs["alive_test"] = AliveTest.SCAN_CONFIG_DEFAULT
+        try:
+            se.progress = f"Creating OpenVAS target {target}..."
+            se.progress_pct = 10
+            db.commit()
 
-        res = gmp.create_target(**kwargs)
-        if res.get("status") != "201":
-            raise Exception(f"OpenVAS create_target failed: {res.get('status_text')}")
-        target_id = res.xpath("//@id")[0]
+            kwargs = dict(name=f"Target-{target}-{scan_id}-{asset_id}", hosts=[target], port_list_id=port_list_id)
+            if AliveTest is not None:
+                kwargs["alive_test"] = AliveTest.SCAN_CONFIG_DEFAULT
+            if ssh_cred_id is not None:
+                kwargs["ssh_credential_id"] = ssh_cred_id
+                if ssh_cred.port is not None:
+                    kwargs["ssh_credential_port"] = ssh_cred.port
 
-        se.progress = "Creating OpenVAS task..."
-        se.progress_pct = 15
-        db.commit()
+            res = gmp.create_target(**kwargs)
+            if res.get("status") != "201":
+                raise Exception(f"OpenVAS create_target failed: {res.get('status_text')}")
+            target_id = res.xpath("//@id")[0]
 
-        res = gmp.create_task(
-            name=f"Task-{target}-{scan_id}-{asset_id}",
-            config_id=config_id,
-            target_id=target_id,
-            scanner_id=scanner_id,
-        )
-        if res.get("status") != "201":
-            raise Exception(f"OpenVAS create_task failed: {res.get('status_text')}")
-        task_id = res.xpath("//@id")[0]
+            se.progress = "Creating OpenVAS task..."
+            se.progress_pct = 15
+            db.commit()
 
-        se.openvas_task_id = task_id
-        db.commit()
+            res = gmp.create_task(
+                name=f"Task-{target}-{scan_id}-{asset_id}",
+                config_id=config_id,
+                target_id=target_id,
+                scanner_id=scanner_id,
+            )
+            if res.get("status") != "201":
+                raise Exception(f"OpenVAS create_task failed: {res.get('status_text')}")
+            task_id = res.xpath("//@id")[0]
 
-        res = gmp.start_task(task_id)
-        if res.get("status") != "202":
-            raise Exception(f"OpenVAS start_task failed: {res.get('status_text')}")
-        report_id = res.xpath("//report_id")[0].text
+            se.openvas_task_id = task_id
+            db.commit()
 
-        se.progress = "Polling OpenVAS task..."
-        se.progress_pct = 20
-        db.commit()
+            res = gmp.start_task(task_id)
+            if res.get("status") != "202":
+                raise Exception(f"OpenVAS start_task failed: {res.get('status_text')}")
+            report_id = res.xpath("//report_id")[0].text
 
-        _poll_openvas_task(gmp, task_id, scan_id, se, db)
+            se.progress = "Polling OpenVAS task..."
+            se.progress_pct = 20
+            db.commit()
 
-        se.progress = "Parsing OpenVAS results..."
-        se.progress_pct = 99
-        db.commit()
+            _poll_openvas_task(gmp, task_id, scan_id, se, db)
 
-        results = gmp.get_results(filter_string=f"report_id={report_id}")
-        report_xml = gmp.get_report(report_id)
+            se.progress = "Parsing OpenVAS results..."
+            se.progress_pct = 99
+            db.commit()
 
-        host_node = report_xml.xpath("//report/report/host")
-        if not host_node and not results.xpath("//result"):
-            raise Exception(f"OpenVAS: target '{target}' was considered dead or unreachable.")
+            results = gmp.get_results(filter_string=f"report_id={report_id}")
+            report_xml = gmp.get_report(report_id)
 
-        count = _save_openvas_results(results, scan_id, asset_id, db)
-        db.commit()
+            host_node = report_xml.xpath("//report/report/host")
+            if not host_node and not results.xpath("//result"):
+                raise Exception(f"OpenVAS: target '{target}' was considered dead or unreachable.")
 
-        se.progress = f"OpenVAS completed for {target} ({count} findings)."
-        se.progress_pct = 100
-        db.commit()
+            count = _save_openvas_results(results, scan_id, asset_id, db)
+            db.commit()
+
+            se.progress = f"OpenVAS completed for {target} ({count} findings)."
+            se.progress_pct = 100
+            db.commit()
+        finally:
+            if ssh_cred_id is not None:
+                try:
+                    gmp.delete_credential(ssh_cred_id)
+                except Exception:
+                    pass
 
 
 def run_openvas_engine(scan_id: int, asset_ids: list[int]) -> None:

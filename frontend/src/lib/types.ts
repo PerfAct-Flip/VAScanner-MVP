@@ -48,11 +48,14 @@ export interface Scan {
 }
 
 export type CredentialType = "ssh" | "winrm" | "snmp";
+export type CredentialAuthMethod = "password" | "key";
 
 export interface CredentialCreate {
   type: CredentialType;
   username: string;
   secret: string;
+  auth_method?: CredentialAuthMethod;
+  key_phrase?: string;
   port?: number;
 }
 

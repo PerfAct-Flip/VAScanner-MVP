@@ -4,9 +4,18 @@ from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.models import Agent, Asset, Credential, Finding, Scan, ScanEngine, ScanEngineTarget, ScanTarget
 from app.scanning.common import agent_is_online, clear_cancel, dns_resolves, reap_stale_engines, request_cancel
-from app.scanning.crypto import encrypt_secret
+from app.scanning.crypto import encode_credential_secret, encrypt_secret
 from app.scanning.orchestrator import ENGINES, execute_scan, retry_external_engines
-from app.schemas import AssetOut, FindingOut, ScanCreate, ScanEngineStatusOut, ScanFindingsOut, ScanOut, ScanStatusOut
+from app.schemas import (
+    AssetOut,
+    CredentialCreate,
+    FindingOut,
+    ScanCreate,
+    ScanEngineStatusOut,
+    ScanFindingsOut,
+    ScanOut,
+    ScanStatusOut,
+)
 
 router = APIRouter(prefix="/api/v1/scans", tags=["scans"])
 
@@ -31,6 +40,21 @@ def _failed_engines(db: Session, scan: Scan) -> list[ScanEngine]:
 
 def _is_retryable(db: Session, scan: Scan) -> bool:
     return scan.status in ("failed", "completed") and bool(_failed_engines(db, scan))
+
+
+def _persist_credentials(db: Session, scan_id: int, credentials: list[CredentialCreate]) -> None:
+    for cred in credentials:
+        packed = encode_credential_secret(cred.secret, cred.key_phrase)
+        db.add(
+            Credential(
+                scan_id=scan_id,
+                type=cred.type,
+                auth_method=cred.auth_method,
+                username=cred.username,
+                secret_encrypted=encrypt_secret(packed),
+                port=cred.port,
+            )
+        )
 
 
 @router.post("", response_model=ScanOut, status_code=201)
@@ -94,6 +118,13 @@ def create_scan(payload: ScanCreate, background_tasks: BackgroundTasks, db: Sess
                 db.add(
                     ScanEngine(scan_id=scan.id, engine=engine_name, status="queued", progress="Queued", progress_pct=0)
                 )
+            if payload.credentials and "openvas" in selected:
+                if len(payload.credentials) > 1:
+                    warnings.append(
+                        "Multiple SSH credentials provided — OpenVAS targets accept one SSH credential per scan, "
+                        "so only the first will be used."
+                    )
+                _persist_credentials(db, scan.id, payload.credentials)
     else:
         # Default (engines=None) or "discover" explicitly selected: start
         # with just the discovery job pinned to the chosen agent; nuclei/
@@ -138,16 +169,7 @@ def create_scan(payload: ScanCreate, background_tasks: BackgroundTasks, db: Sess
                         agent_id=payload.agent_id,
                     )
                 )
-        for cred in payload.credentials:
-            db.add(
-                Credential(
-                    scan_id=scan.id,
-                    type=cred.type,
-                    username=cred.username,
-                    secret_encrypted=encrypt_secret(cred.secret),
-                    port=cred.port,
-                )
-            )
+        _persist_credentials(db, scan.id, payload.credentials)
 
     db.commit()
     db.refresh(scan)

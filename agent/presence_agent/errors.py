@@ -10,7 +10,10 @@ import paramiko
 
 def humanize_exception(exc: Exception) -> str:
     if isinstance(exc, paramiko.AuthenticationException):
-        return "The SSH credential was rejected — check the username and password."
+        detail = str(exc).strip()
+        if detail and "Authentication failed" not in detail:
+            return f"The SSH credential was rejected: {detail}"
+        return "The SSH credential was rejected — check the username and password/private key."
     if isinstance(exc, socket.gaierror):
         return "Could not resolve the hostname — check that it's correct and reachable from the agent."
     if isinstance(exc, ConnectionRefusedError):
