@@ -119,11 +119,12 @@ def create_scan(payload: ScanCreate, background_tasks: BackgroundTasks, db: Sess
                     ScanEngine(scan_id=scan.id, engine=engine_name, status="queued", progress="Queued", progress_pct=0)
                 )
             if payload.credentials and "openvas" in selected:
-                if len(payload.credentials) > 1:
-                    warnings.append(
-                        "Multiple SSH credentials provided — OpenVAS targets accept one SSH credential per scan, "
-                        "so only the first will be used."
-                    )
+                for ctype, label in (("ssh", "SSH"), ("smb", "SMB")):
+                    if sum(1 for c in payload.credentials if c.type == ctype) > 1:
+                        warnings.append(
+                            f"Multiple {label} credentials provided — OpenVAS targets accept one {label} credential "
+                            "per scan, so only the first will be used."
+                        )
                 _persist_credentials(db, scan.id, payload.credentials)
     else:
         # Default (engines=None) or "discover" explicitly selected: start

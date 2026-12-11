@@ -47,7 +47,7 @@ export interface Scan {
   retryable: boolean;
 }
 
-export type CredentialType = "ssh" | "winrm" | "snmp";
+export type CredentialType = "ssh" | "smb" | "snmp";
 export type CredentialAuthMethod = "password" | "key";
 
 export interface CredentialCreate {
@@ -56,6 +56,7 @@ export interface CredentialCreate {
   secret: string;
   auth_method?: CredentialAuthMethod;
   key_phrase?: string;
+  domain?: string;
   port?: number;
 }
 

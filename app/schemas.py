@@ -59,11 +59,12 @@ CredentialAuthMethod = Literal["password", "key"]
 
 
 class CredentialCreate(BaseModel):
-    type: Literal["ssh", "winrm", "snmp"]
+    type: Literal["ssh", "smb", "snmp"]
     username: str
     secret: str
     auth_method: CredentialAuthMethod = "password"
     key_phrase: str | None = None
+    domain: str | None = None
     port: int | None = None
 
     @model_validator(mode="after")
@@ -71,6 +72,12 @@ class CredentialCreate(BaseModel):
         self.username = self.username.strip()
         if not self.username:
             raise ValueError("username is required.")
+        if self.domain is not None:
+            self.domain = self.domain.strip() or None
+        if self.domain and self.type != "smb":
+            raise ValueError("domain is only valid for 'smb' credentials.")
+        if self.type == "smb" and self.domain and "\\" not in self.username and "@" not in self.username:
+            self.username = f"{self.domain}\\{self.username}"
         if self.port is not None and not (1 <= self.port <= 65535):
             raise ValueError("port must be between 1 and 65535.")
         if self.auth_method == "key" and self.type != "ssh":
@@ -116,8 +123,8 @@ class ScanCreate(BaseModel):
             if self.credentials:
                 if self.engines is not None and "openvas" not in self.engines:
                     raise ValueError("credentials are only used when the 'openvas' engine is selected.")
-                if any(c.type != "ssh" for c in self.credentials):
-                    raise ValueError("External OpenVAS scans currently support 'ssh' credentials only.")
+                if any(c.type not in ("ssh", "smb") for c in self.credentials):
+                    raise ValueError("External OpenVAS scans currently support 'ssh' and 'smb' credentials only.")
             if not self.asset_ids:
                 raise ValueError("asset_ids must contain at least one asset id.")
             if self.engines is not None and "discover" in self.engines:

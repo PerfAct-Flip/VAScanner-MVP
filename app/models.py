@@ -175,7 +175,7 @@ class Agent(Base):
 
 
 class Credential(Base):
-    """Scan-scoped authenticated-scan credential (SSH/WinRM/SNMP), used by
+    """Scan-scoped authenticated-scan credential (SSH/SMB/SNMP), used by
     OpenVAS (external) and the Presence Agent (internal) so they can run
     local security checks against hosts rather than only unauthenticated
     network checks. The secret (and optional SSH key passphrase) is
@@ -186,7 +186,7 @@ class Credential(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     scan_id: Mapped[int] = mapped_column(ForeignKey("scan.id"), nullable=False)
-    type: Mapped[str] = mapped_column(String(20), nullable=False)  # ssh | winrm | snmp
+    type: Mapped[str] = mapped_column(String(20), nullable=False)  # ssh | smb | snmp
     auth_method: Mapped[str | None] = mapped_column(String(20), nullable=True)  # password | key (ssh)
     username: Mapped[str] = mapped_column(String(255), nullable=False)
     secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)

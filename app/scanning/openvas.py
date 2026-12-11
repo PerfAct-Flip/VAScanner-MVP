@@ -138,13 +138,13 @@ class _Canceled(Exception):
     pass
 
 
-def _create_ssh_credential(gmp, cred: Credential, scan_id: int, asset_id: int) -> str:
-    """Creates a scan-scoped SSH credential in gvmd and returns its UUID."""
+def _create_gvm_credential(gmp, cred: Credential, scan_id: int, asset_id: int) -> str:
+    """Creates a scan-scoped credential in gvmd (SSH or SMB) and returns its UUID."""
     secret, key_phrase = decode_credential_secret(decrypt_secret(cred.secret_encrypted))
     cred_types = gmp.types.CredentialType
-    name = f"SSH-{scan_id}-{asset_id}-{cred.id}-{int(time.time())}"
+    name = f"{cred.type.upper()}-{scan_id}-{asset_id}-{cred.id}-{int(time.time())}"
 
-    if (cred.auth_method or "password") == "key":
+    if cred.type == "ssh" and (cred.auth_method or "password") == "key":
         kwargs = {
             "name": name,
             "credential_type": cred_types.USERNAME_SSH_KEY,
@@ -154,16 +154,18 @@ def _create_ssh_credential(gmp, cred: Credential, scan_id: int, asset_id: int) -
         if key_phrase:
             kwargs["key_phrase"] = key_phrase
         res = gmp.create_credential(**kwargs)
-    else:
+    elif cred.type in ("ssh", "smb"):
         res = gmp.create_credential(
             name=name,
             credential_type=cred_types.USERNAME_PASSWORD,
             login=cred.username,
             password=secret,
         )
+    else:
+        raise ValueError(f"Unsupported OpenVAS credential type: {cred.type}")
 
     if res.get("status") != "201":
-        raise Exception(f"OpenVAS create_credential failed: {res.get('status_text')}")
+        raise Exception(f"OpenVAS create_credential ({cred.type}) failed: {res.get('status_text')}")
     return res.xpath("//@id")[0]
 
 
@@ -177,12 +179,14 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
     except ImportError:
         AliveTest = None
 
-    ssh_cred = (
+    creds = (
         db.query(Credential)
-        .filter_by(scan_id=scan_id, type="ssh")
+        .filter(Credential.scan_id == scan_id, Credential.type.in_(("ssh", "smb")))
         .order_by(Credential.id)
-        .first()
+        .all()
     )
+    ssh_cred = next((c for c in creds if c.type == "ssh"), None)
+    smb_cred = next((c for c in creds if c.type == "smb"), None)
 
     _wait_for_openvas_socket(se, db)
 
@@ -196,14 +200,25 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
         config_id = _get_scan_config_id(gmp)
         scanner_id = _get_scanner_id(gmp)
 
+        created_cred_ids: list[str] = []
         ssh_cred_id: str | None = None
-        if ssh_cred is not None:
-            se.progress = f"Configuring SSH credential for {target}..."
-            se.progress_pct = 8
-            db.commit()
-            ssh_cred_id = _create_ssh_credential(gmp, ssh_cred, scan_id, asset_id)
+        smb_cred_id: str | None = None
 
         try:
+            if ssh_cred is not None:
+                se.progress = f"Configuring SSH credential for {target}..."
+                se.progress_pct = 7
+                db.commit()
+                ssh_cred_id = _create_gvm_credential(gmp, ssh_cred, scan_id, asset_id)
+                created_cred_ids.append(ssh_cred_id)
+
+            if smb_cred is not None:
+                se.progress = f"Configuring SMB credential for {target}..."
+                se.progress_pct = 9
+                db.commit()
+                smb_cred_id = _create_gvm_credential(gmp, smb_cred, scan_id, asset_id)
+                created_cred_ids.append(smb_cred_id)
+
             se.progress = f"Creating OpenVAS target {target}..."
             se.progress_pct = 10
             db.commit()
@@ -215,6 +230,8 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
                 kwargs["ssh_credential_id"] = ssh_cred_id
                 if ssh_cred.port is not None:
                     kwargs["ssh_credential_port"] = ssh_cred.port
+            if smb_cred_id is not None:
+                kwargs["smb_credential_id"] = smb_cred_id
 
             res = gmp.create_target(**kwargs)
             if res.get("status") != "201":
@@ -267,9 +284,9 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
             se.progress_pct = 100
             db.commit()
         finally:
-            if ssh_cred_id is not None:
+            for cid in created_cred_ids:
                 try:
-                    gmp.delete_credential(ssh_cred_id)
+                    gmp.delete_credential(cid)
                 except Exception:
                     pass
 

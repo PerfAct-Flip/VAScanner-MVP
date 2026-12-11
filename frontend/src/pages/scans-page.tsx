@@ -48,13 +48,14 @@ interface CredentialRow {
   username: string;
   secret: string;
   keyPhrase: string;
+  domain: string;
   port: string;
 }
 
 const ENGINE_LABELS: Record<ScanEngineChoice, string> = {
   discover: "Discovery (ping-sweep + port check)",
   nuclei: "Nuclei",
-  openvas: "OpenVAS / SSH Audit",
+  openvas: "OpenVAS / Authenticated Audit",
 };
 
 // crypto.randomUUID() only exists in secure contexts (HTTPS/localhost) — this
@@ -64,7 +65,16 @@ function newRowId(): string {
 }
 
 function emptyCredentialRow(): CredentialRow {
-  return { id: newRowId(), type: "ssh", authMethod: "password", username: "", secret: "", keyPhrase: "", port: "" };
+  return {
+    id: newRowId(),
+    type: "ssh",
+    authMethod: "password",
+    username: "",
+    secret: "",
+    keyPhrase: "",
+    domain: "",
+    port: "",
+  };
 }
 
 function NewScanDialog() {
@@ -87,7 +97,12 @@ function NewScanDialog() {
   const engineChoices: ScanEngineChoice[] = isInternal ? ["discover", "nuclei", "openvas"] : ["nuclei", "openvas"];
   const selectedEngines = engineChoices.filter((e) => engines[e]);
   const validCredentials = credentials
-    .filter((c) => (isInternal || c.type === "ssh") && c.username.trim() !== "" && c.secret.trim() !== "")
+    .filter(
+      (c) =>
+        (isInternal || c.type === "ssh" || c.type === "smb") &&
+        c.username.trim() !== "" &&
+        c.secret.trim() !== "",
+    )
     .map((c) => {
       const authMethod: CredentialAuthMethod = c.type === "ssh" ? c.authMethod : "password";
       return {
@@ -96,6 +111,7 @@ function NewScanDialog() {
         secret: authMethod === "key" ? c.secret.trim() : c.secret,
         ...(c.type === "ssh" ? { auth_method: authMethod } : {}),
         ...(c.type === "ssh" && authMethod === "key" && c.keyPhrase !== "" ? { key_phrase: c.keyPhrase } : {}),
+        ...(c.type === "smb" && c.domain.trim() !== "" ? { domain: c.domain.trim() } : {}),
         ...(c.port.trim() !== "" ? { port: Number(c.port) } : {}),
       };
     });
@@ -303,9 +319,9 @@ function NewScanDialog() {
                   <Label>
                     {isInternal
                       ? engines.openvas
-                        ? "Credentials (needed for OpenVAS / SSH Audit)"
+                        ? "Credentials (needed for OpenVAS / Authenticated Audit)"
                         : "Credentials (optional)"
-                      : "SSH credentials (optional, for OpenVAS)"}
+                      : "Credentials (optional, for OpenVAS)"}
                   </Label>
                   <Button
                     type="button"
@@ -319,48 +335,43 @@ function NewScanDialog() {
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {isInternal
-                    ? "Used for authenticated checks (SSH config, pending updates) against discovered hosts. Each credential is tried against every target — leave empty and OpenVAS / SSH Audit will just be skipped for this scan rather than failing."
-                    : "Optional SSH credential (password or private key) attached to the OpenVAS target for authenticated Linux checks. Leave empty to run an unauthenticated external scan."}
+                    ? "Used for authenticated checks (Linux SSH, Windows SMB) against discovered hosts. Each credential is tried against every target — leave empty and OpenVAS / Authenticated Audit will just be skipped for this scan rather than failing."
+                    : "Optional SSH (Linux) or SMB (Windows) credentials attached to the OpenVAS target for authenticated checks. Leave empty to run an unauthenticated external scan."}
                 </p>
                 {credentials
-                  .filter((cred) => isInternal || cred.type === "ssh")
+                  .filter((cred) => isInternal || cred.type === "ssh" || cred.type === "smb")
                   .map((cred) => {
                     const isSshKey = cred.type === "ssh" && cred.authMethod === "key";
                     return (
                       <div key={cred.id} className="space-y-2 rounded-md border p-2.5">
                         <div className="grid grid-cols-[95px_minmax(0,1fr)_80px_auto] gap-2">
-                          {isInternal ? (
-                            <Select
-                              value={cred.type}
-                              onValueChange={(v) => {
-                                const nextType = (v ?? "ssh") as CredentialType;
-                                updateCredential(cred.id, {
-                                  type: nextType,
-                                  ...(nextType !== "ssh" ? { authMethod: "password", keyPhrase: "" } : {}),
-                                });
-                              }}
-                            >
-                              <SelectTrigger className="w-full">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="ssh">SSH</SelectItem>
-                                <SelectItem value="winrm">WinRM</SelectItem>
-                                <SelectItem value="snmp">SNMP</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          ) : (
-                            <div className="flex h-8 items-center rounded-lg border bg-muted/40 px-2.5 text-sm font-medium">
-                              SSH
-                            </div>
-                          )}
+                          <Select
+                            value={cred.type}
+                            onValueChange={(v) => {
+                              const nextType = (v ?? "ssh") as CredentialType;
+                              updateCredential(cred.id, {
+                                type: nextType,
+                                ...(nextType !== "ssh" ? { authMethod: "password", keyPhrase: "" } : {}),
+                                ...(nextType !== "smb" ? { domain: "" } : {}),
+                              });
+                            }}
+                          >
+                            <SelectTrigger className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="ssh">SSH</SelectItem>
+                              <SelectItem value="smb">SMB</SelectItem>
+                              {isInternal && <SelectItem value="snmp">SNMP</SelectItem>}
+                            </SelectContent>
+                          </Select>
                           <Input
-                            placeholder="Username"
+                            placeholder={cred.type === "smb" ? "Username (or DOMAIN\\user)" : "Username"}
                             value={cred.username}
                             onChange={(e) => updateCredential(cred.id, { username: e.target.value })}
                           />
                           <Input
-                            placeholder="Port"
+                            placeholder={cred.type === "smb" ? "445" : cred.type === "ssh" ? "22" : "Port"}
                             inputMode="numeric"
                             value={cred.port}
                             onChange={(e) => updateCredential(cred.id, { port: e.target.value })}
@@ -414,7 +425,23 @@ function NewScanDialog() {
                           </div>
                         )}
 
-                        {cred.type !== "ssh" && (
+                        {cred.type === "smb" && (
+                          <div className="grid grid-cols-[140px_minmax(0,1fr)] gap-2">
+                            <Input
+                              placeholder="Domain (optional)"
+                              value={cred.domain}
+                              onChange={(e) => updateCredential(cred.id, { domain: e.target.value })}
+                            />
+                            <Input
+                              type="password"
+                              placeholder="Password"
+                              value={cred.secret}
+                              onChange={(e) => updateCredential(cred.id, { secret: e.target.value })}
+                            />
+                          </div>
+                        )}
+
+                        {cred.type !== "ssh" && cred.type !== "smb" && (
                           <Input
                             type="password"
                             placeholder="Password"
