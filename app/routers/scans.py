@@ -44,7 +44,7 @@ def _is_retryable(db: Session, scan: Scan) -> bool:
 
 def _persist_credentials(db: Session, scan_id: int, credentials: list[CredentialCreate]) -> None:
     for cred in credentials:
-        packed = encode_credential_secret(cred.secret, cred.key_phrase)
+        packed = encode_credential_secret(cred.secret, cred.key_phrase, cred.snmp_privacy_password)
         db.add(
             Credential(
                 scan_id=scan_id,
@@ -52,6 +52,9 @@ def _persist_credentials(db: Session, scan_id: int, credentials: list[Credential
                 auth_method=cred.auth_method,
                 username=cred.username,
                 secret_encrypted=encrypt_secret(packed),
+                snmp_version=cred.snmp_version,
+                snmp_auth_algorithm=cred.snmp_auth_algorithm,
+                snmp_privacy_algorithm=cred.snmp_privacy_algorithm,
                 port=cred.port,
             )
         )
@@ -119,7 +122,7 @@ def create_scan(payload: ScanCreate, background_tasks: BackgroundTasks, db: Sess
                     ScanEngine(scan_id=scan.id, engine=engine_name, status="queued", progress="Queued", progress_pct=0)
                 )
             if payload.credentials and "openvas" in selected:
-                for ctype, label in (("ssh", "SSH"), ("smb", "SMB")):
+                for ctype, label in (("ssh", "SSH"), ("smb", "SMB"), ("esxi", "ESXi"), ("snmp", "SNMP")):
                     if sum(1 for c in payload.credentials if c.type == ctype) > 1:
                         warnings.append(
                             f"Multiple {label} credentials provided — OpenVAS targets accept one {label} credential "

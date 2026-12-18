@@ -56,40 +56,91 @@ class AssetOut(BaseModel):
 
 
 CredentialAuthMethod = Literal["password", "key"]
+SnmpVersion = Literal["v1", "v2c", "v3"]
+SnmpAuthAlgorithmChoice = Literal["md5", "sha1"]
+SnmpPrivacyAlgorithmChoice = Literal["aes", "des"]
 
 
 class CredentialCreate(BaseModel):
-    type: Literal["ssh", "smb", "snmp"]
-    username: str
+    type: Literal["ssh", "smb", "esxi", "snmp"]
+    username: str | None = None
     secret: str
     auth_method: CredentialAuthMethod = "password"
     key_phrase: str | None = None
     domain: str | None = None
+    snmp_version: SnmpVersion | None = None
+    snmp_auth_algorithm: SnmpAuthAlgorithmChoice | None = None
+    snmp_privacy_algorithm: SnmpPrivacyAlgorithmChoice | None = None
+    snmp_privacy_password: str | None = None
     port: int | None = None
 
     @model_validator(mode="after")
     def validate_fields(self):
-        self.username = self.username.strip()
-        if not self.username:
-            raise ValueError("username is required.")
+        self.username = self.username.strip() if self.username else None
+
         if self.domain is not None:
             self.domain = self.domain.strip() or None
         if self.domain and self.type != "smb":
             raise ValueError("domain is only valid for 'smb' credentials.")
-        if self.type == "smb" and self.domain and "\\" not in self.username and "@" not in self.username:
+        if self.type == "smb" and self.domain and self.username and "\\" not in self.username and "@" not in self.username:
             self.username = f"{self.domain}\\{self.username}"
+
         if self.port is not None and not (1 <= self.port <= 65535):
             raise ValueError("port must be between 1 and 65535.")
+
         if self.auth_method == "key" and self.type != "ssh":
             raise ValueError("auth_method 'key' is only valid for 'ssh' credentials.")
         if self.key_phrase and (self.type != "ssh" or self.auth_method != "key"):
             raise ValueError("key_phrase is only valid for SSH key credentials.")
-        if self.auth_method == "key":
-            self.secret = self.secret.strip()
+
+        has_snmp_opts = any(
+            v is not None
+            for v in (
+                self.snmp_version,
+                self.snmp_auth_algorithm,
+                self.snmp_privacy_algorithm,
+                self.snmp_privacy_password,
+            )
+        )
+        if self.type != "snmp":
+            if has_snmp_opts:
+                raise ValueError("SNMP fields are only valid for 'snmp' credentials.")
+            if not self.username:
+                raise ValueError("username is required.")
+            if self.auth_method == "key":
+                self.secret = self.secret.strip()
+                if not self.secret:
+                    raise ValueError("SSH private key cannot be empty.")
+            elif not self.secret:
+                raise ValueError("secret cannot be empty.")
+            return self
+
+        # SNMP validation
+        if self.snmp_version is None:
+            self.snmp_version = "v3" if self.snmp_auth_algorithm else "v2c"
+
+        if self.snmp_version in ("v1", "v2c"):
+            if (
+                self.snmp_auth_algorithm is not None
+                or self.snmp_privacy_algorithm is not None
+                or (self.snmp_privacy_password is not None and self.snmp_privacy_password != "")
+            ):
+                raise ValueError("SNMPv3 auth/privacy options are not valid for SNMP v1/v2c.")
             if not self.secret:
-                raise ValueError("SSH private key cannot be empty.")
-        elif not self.secret:
-            raise ValueError("secret cannot be empty.")
+                raise ValueError("SNMP community string cannot be empty.")
+        else:
+            if not self.username:
+                raise ValueError("username is required for SNMPv3 credentials.")
+            if not self.snmp_auth_algorithm:
+                raise ValueError("snmp_auth_algorithm ('md5' or 'sha1') is required for SNMPv3.")
+            if not self.secret:
+                raise ValueError("SNMPv3 auth passphrase cannot be empty.")
+            has_priv_algo = self.snmp_privacy_algorithm is not None
+            has_priv_pass = bool(self.snmp_privacy_password)
+            if has_priv_algo != has_priv_pass:
+                raise ValueError(
+                    "snmp_privacy_algorithm and snmp_privacy_password must be provided together for SNMPv3."
+                )
         return self
 
 
@@ -123,8 +174,6 @@ class ScanCreate(BaseModel):
             if self.credentials:
                 if self.engines is not None and "openvas" not in self.engines:
                     raise ValueError("credentials are only used when the 'openvas' engine is selected.")
-                if any(c.type not in ("ssh", "smb") for c in self.credentials):
-                    raise ValueError("External OpenVAS scans currently support 'ssh' and 'smb' credentials only.")
             if not self.asset_ids:
                 raise ValueError("asset_ids must contain at least one asset id.")
             if self.engines is not None and "discover" in self.engines:
@@ -316,9 +365,13 @@ class JobTargetOut(BaseModel):
 class JobCredentialOut(BaseModel):
     type: str
     auth_method: str = "password"
-    username: str
+    username: str | None = None
     secret: str
     key_phrase: str | None = None
+    snmp_version: str | None = None
+    snmp_auth_algorithm: str | None = None
+    snmp_privacy_algorithm: str | None = None
+    snmp_privacy_password: str | None = None
     port: int | None = None
 
 

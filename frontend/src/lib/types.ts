@@ -47,16 +47,23 @@ export interface Scan {
   retryable: boolean;
 }
 
-export type CredentialType = "ssh" | "smb" | "snmp";
+export type CredentialType = "ssh" | "smb" | "esxi" | "snmp";
 export type CredentialAuthMethod = "password" | "key";
+export type SnmpVersion = "v1" | "v2c" | "v3";
+export type SnmpAuthAlgorithm = "md5" | "sha1";
+export type SnmpPrivacyAlgorithm = "aes" | "des";
 
 export interface CredentialCreate {
   type: CredentialType;
-  username: string;
+  username?: string;
   secret: string;
   auth_method?: CredentialAuthMethod;
   key_phrase?: string;
   domain?: string;
+  snmp_version?: SnmpVersion;
+  snmp_auth_algorithm?: SnmpAuthAlgorithm;
+  snmp_privacy_algorithm?: SnmpPrivacyAlgorithm;
+  snmp_privacy_password?: string;
   port?: number;
 }
 

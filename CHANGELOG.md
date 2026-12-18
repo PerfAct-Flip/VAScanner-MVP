@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 3 — Servers & Network Infrastructure (`ESXi` & `SNMP`) Credential Support (2026-12-11)
+
+#### Added
+- **Alembic Migration** (`migrations/versions/f3a9c4d2e8b1_add_esxi_and_snmp_credential_fields.py`): Made `credential.username` nullable (for SNMP v1/v2c community strings) and added `snmp_version`, `snmp_auth_algorithm`, and `snmp_privacy_algorithm` columns (revises `e7c1b3a9f210`).
+- **SNMPv3 Privacy Passphrase Encryption** (`app/scanning/crypto.py`): Extended `encode_credential_secret` with `privacy_password` and added `decode_credential_payload` returning `(secret, key_phrase, privacy_password)` while preserving `decode_credential_secret` for backward compatibility.
+- **OpenVAS / GVM ESXi & SNMP Wiring** (`app/scanning/openvas.py`):
+  - Added `_resolve_enum_member` and extended `_create_gvm_credential` to create `CredentialType.USERNAME_PASSWORD` for `esxi` and `CredentialType.SNMP` for SNMP v1/v2c (`community`) and SNMPv3 (`login`, `password`, `SnmpAuthAlgorithm`, `SnmpPrivacyAlgorithm`, `privacy_password`).
+  - Attached `esxi_credential_id` and `snmp_credential_id` to `gmp.create_target(...)` and cleaned up all created GVM credentials in `finally`.
+- **Presence Agent ESXi & SNMP Audits** (`agent/presence_agent/esxi_audit.py`, `agent/presence_agent/snmp_audit.py`, `agent/presence_agent/config.py`, `agent/.env.example`):
+  - Added `esxi_audit.audit_host` using the VMware vSphere `/sdk` SOAP API (`RetrieveServiceContent`, `Login`, `Logout`) to verify credentials, check ESXi version/EOL status, detect untrusted/self-signed TLS certificates, and flag exposed SSH (`22/tcp`).
+  - Added `snmp_audit.audit_host` with pure-Python ASN.1 BER SNMPv1/v2c (`GetRequest`) and SNMPv3 USM (`Discovery` + `HMAC-MD5-96`/`HMAC-SHA1-96` + `AES-128-CFB`/`DES-CBC`) queries, flagging cleartext SNMPv1/v2c, weak community strings, `authNoPriv`, and weak `MD5`/`DES` algorithms.
+  - Added `esxi_audit_timeout_seconds` (`ESXI_AUDIT_TIMEOUT_SECONDS`, default `20`) and `snmp_audit_timeout_seconds` (`SNMP_AUDIT_TIMEOUT_SECONDS`, default `15`).
+- **Frontend ESXi & SNMP UI** (`frontend/src/lib/types.ts`, `frontend/src/pages/scans-page.tsx`):
+  - Added `"esxi"` and `"snmp"` (`SnmpVersion`, `SnmpAuthAlgorithm`, `SnmpPrivacyAlgorithm`) to `CredentialType` and `CredentialCreate`.
+  - Enabled all 4 OpenVAS native credential types (`SSH`, `SMB`, `ESXi`, `SNMP`) on both internal and external scans, with conditional SNMP v1/v2c community vs SNMPv3 auth/privacy inputs.
+
+#### Changed
+- **Database Model & API Schemas** (`app/models.py`, `app/schemas.py`, `app/routers/scans.py`, `app/routers/agents.py`):
+  - Updated `Credential`, `CredentialCreate`, and `JobCredentialOut` to support `esxi` and `snmp` (`v1`/`v2c`/`v3`).
+  - Removed the `ssh`/`smb`-only restriction on external OpenVAS scans in `ScanCreate.validate_by_type` and updated duplicate-type warnings in `create_scan`.
+  - Updated `_build_job_out` to decode and pass `snmp_version`, `snmp_auth_algorithm`, `snmp_privacy_algorithm`, and `snmp_privacy_password` to internal agents.
+- **Presence Agent Multi-Protocol Runner** (`agent/presence_agent/main.py`):
+  - Refactored `handle_openvas` into a unified `protocol_runners` loop covering `SSH`, `SMB`, `ESXi`, and `SNMP`.
+
 ### Phase 2 — Windows (`SMB`) Credential Support (2026-12-10)
 
 #### Added

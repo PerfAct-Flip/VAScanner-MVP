@@ -1,7 +1,7 @@
 import time
 import traceback
 
-from . import discovery, nuclei_runner, smb_audit, ssh_audit
+from . import discovery, esxi_audit, nuclei_runner, smb_audit, snmp_audit, ssh_audit
 from .client import BackendClient
 from .config import Config
 from .errors import humanize_exception
@@ -84,24 +84,85 @@ def handle_openvas(client: BackendClient, cfg: Config, job: dict) -> None:
     network access to the targets — the same reachability problem this
     whole agent exists to solve, which would mean deploying a full GVM
     stack on every customer site. Instead: lightweight authenticated
-    SSH (Linux) and SMB (Windows) audits using whatever credentials the
-    scan was given."""
+    SSH (Linux), SMB (Windows), ESXi, and SNMP audits using whatever
+    credentials the scan was given."""
     se_id = job["scan_engine_id"]
     creds = job.get("credentials", [])
-    ssh_creds = [c for c in creds if c.get("type") == "ssh"]
-    smb_creds = [c for c in creds if c.get("type") == "smb"]
+    creds_by_type = {
+        ctype: [c for c in creds if c.get("type") == ctype]
+        for ctype in ("ssh", "smb", "esxi", "snmp")
+    }
     targets = job.get("targets", [])
 
-    if not ssh_creds and not smb_creds:
+    total_creds = sum(len(v) for v in creds_by_type.values())
+    if total_creds == 0:
         client.complete(
             se_id,
             status="failed",
-            error_message="No SSH or SMB credentials provided. (This agent performs lightweight authenticated "
-            "SSH and SMB audits — attach at least one SSH or SMB credential to the scan.)",
+            error_message="No SSH, SMB, ESXi, or SNMP credentials provided. (This agent performs lightweight "
+            "authenticated audits — attach at least one credential to the scan.)",
         )
         return
 
-    total = (len(targets) * (len(ssh_creds) + len(smb_creds))) or 1
+    protocol_runners = (
+        (
+            "SSH",
+            creds_by_type["ssh"],
+            22,
+            lambda c, h: ssh_audit.audit_host(
+                h,
+                c["username"],
+                c["secret"],
+                c.get("port"),
+                cfg.ssh_audit_timeout_seconds,
+                auth_method=c.get("auth_method") or "password",
+                key_phrase=c.get("key_phrase"),
+            ),
+        ),
+        (
+            "SMB",
+            creds_by_type["smb"],
+            445,
+            lambda c, h: smb_audit.audit_host(
+                cfg.nmap_binary,
+                h,
+                c["username"],
+                c["secret"],
+                c.get("port"),
+                cfg.smb_audit_timeout_seconds,
+            ),
+        ),
+        (
+            "ESXi",
+            creds_by_type["esxi"],
+            443,
+            lambda c, h: esxi_audit.audit_host(
+                h,
+                c["username"],
+                c["secret"],
+                c.get("port"),
+                cfg.esxi_audit_timeout_seconds,
+            ),
+        ),
+        (
+            "SNMP",
+            creds_by_type["snmp"],
+            161,
+            lambda c, h: snmp_audit.audit_host(
+                h,
+                c.get("username"),
+                c["secret"],
+                c.get("port"),
+                cfg.snmp_audit_timeout_seconds,
+                version=c.get("snmp_version") or "v2c",
+                auth_algorithm=c.get("snmp_auth_algorithm"),
+                privacy_algorithm=c.get("snmp_privacy_algorithm"),
+                privacy_password=c.get("snmp_privacy_password"),
+            ),
+        ),
+    )
+
+    total = (len(targets) * total_creds) or 1
     attempt = 0
     any_success = False
     last_error: str | None = None
@@ -113,66 +174,29 @@ def handle_openvas(client: BackendClient, cfg: Config, job: dict) -> None:
         target_succeeded = False
         target_last_error: str | None = None
 
-        for cred in ssh_creds:
-            attempt += 1
-            canceled = client.progress(
-                se_id, progress=f"SSH audit: trying {host} ({attempt}/{total})", progress_pct=int(attempt / total * 90)
-            )
-            if canceled:
-                return
+        for label, proto_creds, default_port, runner in protocol_runners:
+            for cred in proto_creds:
+                attempt += 1
+                canceled = client.progress(
+                    se_id,
+                    progress=f"{label} audit: trying {host} ({attempt}/{total})",
+                    progress_pct=int(attempt / total * 90),
+                )
+                if canceled:
+                    return
 
-            try:
-                findings = with_retry(
-                    lambda c=cred: ssh_audit.audit_host(
-                        host,
-                        c["username"],
-                        c["secret"],
-                        c.get("port"),
-                        cfg.ssh_audit_timeout_seconds,
-                        auth_method=c.get("auth_method") or "password",
-                        key_phrase=c.get("key_phrase"),
+                try:
+                    findings = with_retry(lambda r=runner, c=cred, h=host: r(c, h))
+                except Exception as exc:
+                    target_last_error = f"{host}: {humanize_exception(exc)}"
+                    continue  # this credential didn't work for this host — try the next one
+
+                target_succeeded = True
+                if findings:
+                    client.submit_findings(
+                        se_id, [{**f, "asset_id": t["asset_id"], "port": cred.get("port") or default_port} for f in findings]
                     )
-                )
-            except Exception as exc:
-                target_last_error = f"{host}: {humanize_exception(exc)}"
-                continue  # this credential just didn't work for this host — try the next one, not fatal
-
-            target_succeeded = True
-            if findings:
-                client.submit_findings(
-                    se_id, [{**f, "asset_id": t["asset_id"], "port": cred.get("port") or 22} for f in findings]
-                )
-            break  # this SSH credential worked; no need to try the rest against this target
-
-        for cred in smb_creds:
-            attempt += 1
-            canceled = client.progress(
-                se_id, progress=f"SMB audit: trying {host} ({attempt}/{total})", progress_pct=int(attempt / total * 90)
-            )
-            if canceled:
-                return
-
-            try:
-                findings = with_retry(
-                    lambda c=cred: smb_audit.audit_host(
-                        cfg.nmap_binary,
-                        host,
-                        c["username"],
-                        c["secret"],
-                        c.get("port"),
-                        cfg.smb_audit_timeout_seconds,
-                    )
-                )
-            except Exception as exc:
-                target_last_error = f"{host}: {humanize_exception(exc)}"
-                continue
-
-            target_succeeded = True
-            if findings:
-                client.submit_findings(
-                    se_id, [{**f, "asset_id": t["asset_id"], "port": cred.get("port") or 445} for f in findings]
-                )
-            break
+                break  # this protocol credential worked; no need to try more of the same type against this host
 
         client.submit_target_result(
             se_id,
@@ -193,7 +217,8 @@ def handle_openvas(client: BackendClient, cfg: Config, job: dict) -> None:
         client.complete(
             se_id,
             status="failed",
-            error_message=f"Could not authenticate via SSH or SMB to any target with the provided credential(s). Last error: {last_error}",
+            error_message="Could not authenticate via SSH, SMB, ESXi, or SNMP to any target with the provided "
+            f"credential(s). Last error: {last_error}",
         )
 
 

@@ -1,6 +1,6 @@
-# Testing Guide: Linux (`SSH`) & Windows (`SMB`) Authenticated Scans
+# Testing Guide: Linux (`SSH`), Windows (`SMB`), ESXi & SNMP Authenticated Scans
 
-This guide walks through testing **Phase 1 (Linux / SSH)** and **Phase 2 (Windows / SMB)** end-to-end against real Linux and Windows targets.
+This guide walks through testing **Phase 1 (Linux / SSH)**, **Phase 2 (Windows / SMB)**, and **Phase 3 (ESXi & SNMP)** end-to-end against real targets.
 
 ---
 
@@ -212,7 +212,126 @@ curl -s -X POST http://localhost:8088/api/v1/scans \
 
 ---
 
-## 4. Testing a Mixed Linux + Windows Scan Together
+## 4. Testing an ESXi Host (`ESXi`)
+
+### Target Preparation (VMware ESXi)
+- Ensure HTTPS management port `443/tcp` is reachable from the scanner/agent.
+- Have a valid ESXi user account (e.g. `root` or a dedicated read-only/audit user).
+
+### Via Web UI or `curl`
+
+#### Internal scan (Presence Agent ESXi `/sdk` audit)
+```bash
+curl -s -X POST http://localhost:8088/api/v1/scans \
+  -H "Content-Type: application/json" \
+  -d '{
+    "type": "internal",
+    "agent_id": 1,
+    "asset_ids": [3],
+    "engines": ["openvas"],
+    "credentials": [
+      {
+        "type": "esxi",
+        "username": "root",
+        "secret": "your-esxi-password",
+        "port": 443
+      }
+    ]
+  }'
+```
+
+#### External scan (OpenVAS / GVM with ESXi credential)
+```bash
+curl -s -X POST http://localhost:8088/api/v1/scans \
+  -H "Content-Type: application/json" \
+  -d '{
+    "type": "external",
+    "asset_ids": [3],
+    "engines": ["openvas"],
+    "credentials": [
+      {
+        "type": "esxi",
+        "username": "root",
+        "secret": "your-esxi-password"
+      }
+    ]
+  }'
+```
+
+### Expected ESXi Results
+- **Internal scan (`openvas` tab)**:
+  - Informational finding confirming `/sdk` authentication + ESXi `fullName` & `build`.
+  - **Low** finding if the management endpoint uses a self-signed/untrusted TLS certificate.
+  - **Medium** finding if SSH (`22/tcp`) is enabled on the ESXi host.
+  - **High** finding if ESXi major version `< 7` (End-of-Life).
+- **External scan (`openvas` tab)**:
+  - OpenVAS/GVM authenticated ESXi checks (`esxi_credential_id` attached to target).
+
+---
+
+## 5. Testing a Server / Network Device (`SNMP`)
+
+### Target Preparation
+- Ensure UDP port `161` is reachable from the scanner/agent.
+- Note whether the device uses **SNMP v1/v2c** (community string) or **SNMP v3** (`username`, `auth_algorithm` `sha1`/`md5`, auth passphrase, and optional `privacy_algorithm` `aes`/`des` + privacy passphrase).
+
+### Via `curl`
+
+#### SNMP v2c (Community String)
+```bash
+curl -s -X POST http://localhost:8088/api/v1/scans \
+  -H "Content-Type: application/json" \
+  -d '{
+    "type": "internal",
+    "agent_id": 1,
+    "asset_ids": [4],
+    "engines": ["openvas"],
+    "credentials": [
+      {
+        "type": "snmp",
+        "snmp_version": "v2c",
+        "secret": "public",
+        "port": 161
+      }
+    ]
+  }'
+```
+
+#### SNMP v3 (`authPriv` with SHA1 + AES)
+```bash
+curl -s -X POST http://localhost:8088/api/v1/scans \
+  -H "Content-Type: application/json" \
+  -d '{
+    "type": "external",
+    "asset_ids": [4],
+    "engines": ["openvas"],
+    "credentials": [
+      {
+        "type": "snmp",
+        "snmp_version": "v3",
+        "username": "snmpaudit",
+        "snmp_auth_algorithm": "sha1",
+        "secret": "auth-passphrase",
+        "snmp_privacy_algorithm": "aes",
+        "snmp_privacy_password": "priv-passphrase",
+        "port": 161
+      }
+    ]
+  }'
+```
+
+### Expected SNMP Results
+- **SNMP v1/v2c**:
+  - **Medium** finding for cleartext SNMPv1/v2c.
+  - **High** finding if a default/weak community string (`public`, `private`, etc.) is accepted.
+  - **Informational** finding with `sysDescr`, `sysName`, `sysLocation`.
+- **SNMP v3**:
+  - **Informational** finding with `sysDescr`, `sysName`, `sysLocation`.
+  - **Low** finding if `authNoPriv` (no privacy encryption) or `md5` auth is used; **Medium** if `des` privacy is used.
+
+---
+
+## 6. Testing a Mixed Multi-Platform Scan Together
 
 You can attach both an **SSH** and an **SMB** credential to a single scan targeting both assets:
 
@@ -236,7 +355,7 @@ curl -s -X POST http://localhost:8088/api/v1/scans \
 
 ---
 
-## 5. Quick Troubleshooting
+## 7. Quick Troubleshooting
 
 | Symptom | Likely Cause & Fix |
 |---|---|

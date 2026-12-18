@@ -175,21 +175,24 @@ class Agent(Base):
 
 
 class Credential(Base):
-    """Scan-scoped authenticated-scan credential (SSH/SMB/SNMP), used by
+    """Scan-scoped authenticated-scan credential (SSH/SMB/ESXi/SNMP), used by
     OpenVAS (external) and the Presence Agent (internal) so they can run
     local security checks against hosts rather than only unauthenticated
-    network checks. The secret (and optional SSH key passphrase) is
-    symmetrically encrypted at rest via app.scanning.crypto, and is never
-    returned by any API response."""
+    network checks. All secret material (password, SSH key + passphrase,
+    SNMP community / auth / privacy passphrases) is symmetrically encrypted
+    at rest via app.scanning.crypto, and is never returned by any API response."""
 
     __tablename__ = "credential"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     scan_id: Mapped[int] = mapped_column(ForeignKey("scan.id"), nullable=False)
-    type: Mapped[str] = mapped_column(String(20), nullable=False)  # ssh | smb | snmp
+    type: Mapped[str] = mapped_column(String(20), nullable=False)  # ssh | smb | esxi | snmp
     auth_method: Mapped[str | None] = mapped_column(String(20), nullable=True)  # password | key (ssh)
-    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    username: Mapped[str | None] = mapped_column(String(255), nullable=True)
     secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    snmp_version: Mapped[str | None] = mapped_column(String(10), nullable=True)  # v1 | v2c | v3
+    snmp_auth_algorithm: Mapped[str | None] = mapped_column(String(20), nullable=True)  # md5 | sha1
+    snmp_privacy_algorithm: Mapped[str | None] = mapped_column(String(20), nullable=True)  # aes | des
     port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

@@ -12,7 +12,7 @@ from app.scanning.common import (
     utcnow,
     validate_target,
 )
-from app.scanning.crypto import decode_credential_secret, decrypt_secret
+from app.scanning.crypto import decode_credential_payload, decrypt_secret
 from app.scanning.errors import humanize_exception
 
 
@@ -138,9 +138,17 @@ class _Canceled(Exception):
     pass
 
 
+def _resolve_enum_member(enum_cls, raw: str):
+    """Resolves a python-gvm enum member by value or uppercase name."""
+    try:
+        return enum_cls(raw.lower())
+    except ValueError:
+        return getattr(enum_cls, raw.upper())
+
+
 def _create_gvm_credential(gmp, cred: Credential, scan_id: int, asset_id: int) -> str:
-    """Creates a scan-scoped credential in gvmd (SSH or SMB) and returns its UUID."""
-    secret, key_phrase = decode_credential_secret(decrypt_secret(cred.secret_encrypted))
+    """Creates a scan-scoped credential in gvmd (SSH, SMB, ESXi, or SNMP) and returns its UUID."""
+    secret, key_phrase, privacy_password = decode_credential_payload(decrypt_secret(cred.secret_encrypted))
     cred_types = gmp.types.CredentialType
     name = f"{cred.type.upper()}-{scan_id}-{asset_id}-{cred.id}-{int(time.time())}"
 
@@ -154,13 +162,36 @@ def _create_gvm_credential(gmp, cred: Credential, scan_id: int, asset_id: int) -
         if key_phrase:
             kwargs["key_phrase"] = key_phrase
         res = gmp.create_credential(**kwargs)
-    elif cred.type in ("ssh", "smb"):
+    elif cred.type in ("ssh", "smb", "esxi"):
         res = gmp.create_credential(
             name=name,
             credential_type=cred_types.USERNAME_PASSWORD,
             login=cred.username,
             password=secret,
         )
+    elif cred.type == "snmp":
+        if (cred.snmp_version or "v2c") in ("v1", "v2c"):
+            res = gmp.create_credential(
+                name=name,
+                credential_type=cred_types.SNMP,
+                community=secret,
+            )
+        else:
+            if not cred.snmp_auth_algorithm:
+                raise ValueError("SNMPv3 credential missing snmp_auth_algorithm.")
+            kwargs = {
+                "name": name,
+                "credential_type": cred_types.SNMP,
+                "login": cred.username,
+                "password": secret,
+                "auth_algorithm": _resolve_enum_member(gmp.types.SnmpAuthAlgorithm, cred.snmp_auth_algorithm),
+            }
+            if cred.snmp_privacy_algorithm and privacy_password:
+                kwargs["privacy_algorithm"] = _resolve_enum_member(
+                    gmp.types.SnmpPrivacyAlgorithm, cred.snmp_privacy_algorithm
+                )
+                kwargs["privacy_password"] = privacy_password
+            res = gmp.create_credential(**kwargs)
     else:
         raise ValueError(f"Unsupported OpenVAS credential type: {cred.type}")
 
@@ -179,14 +210,14 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
     except ImportError:
         AliveTest = None
 
+    cred_types_order = ("ssh", "smb", "esxi", "snmp")
     creds = (
         db.query(Credential)
-        .filter(Credential.scan_id == scan_id, Credential.type.in_(("ssh", "smb")))
+        .filter(Credential.scan_id == scan_id, Credential.type.in_(cred_types_order))
         .order_by(Credential.id)
         .all()
     )
-    ssh_cred = next((c for c in creds if c.type == "ssh"), None)
-    smb_cred = next((c for c in creds if c.type == "smb"), None)
+    selected_creds = {ctype: next((c for c in creds if c.type == ctype), None) for ctype in cred_types_order}
 
     _wait_for_openvas_socket(se, db)
 
@@ -201,37 +232,40 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
         scanner_id = _get_scanner_id(gmp)
 
         created_cred_ids: list[str] = []
-        ssh_cred_id: str | None = None
-        smb_cred_id: str | None = None
+        target_cred_kwargs: dict[str, object] = {}
+        cred_specs = (
+            ("ssh", "SSH", "ssh_credential_id", 6),
+            ("smb", "SMB", "smb_credential_id", 7),
+            ("esxi", "ESXi", "esxi_credential_id", 8),
+            ("snmp", "SNMP", "snmp_credential_id", 9),
+        )
 
         try:
-            if ssh_cred is not None:
-                se.progress = f"Configuring SSH credential for {target}..."
-                se.progress_pct = 7
+            for ctype, label, target_kwarg, pct in cred_specs:
+                cred = selected_creds[ctype]
+                if cred is None:
+                    continue
+                se.progress = f"Configuring {label} credential for {target}..."
+                se.progress_pct = pct
                 db.commit()
-                ssh_cred_id = _create_gvm_credential(gmp, ssh_cred, scan_id, asset_id)
-                created_cred_ids.append(ssh_cred_id)
-
-            if smb_cred is not None:
-                se.progress = f"Configuring SMB credential for {target}..."
-                se.progress_pct = 9
-                db.commit()
-                smb_cred_id = _create_gvm_credential(gmp, smb_cred, scan_id, asset_id)
-                created_cred_ids.append(smb_cred_id)
+                cred_id = _create_gvm_credential(gmp, cred, scan_id, asset_id)
+                created_cred_ids.append(cred_id)
+                target_cred_kwargs[target_kwarg] = cred_id
+                if ctype == "ssh" and cred.port is not None:
+                    target_cred_kwargs["ssh_credential_port"] = cred.port
 
             se.progress = f"Creating OpenVAS target {target}..."
             se.progress_pct = 10
             db.commit()
 
-            kwargs = dict(name=f"Target-{target}-{scan_id}-{asset_id}", hosts=[target], port_list_id=port_list_id)
+            kwargs = dict(
+                name=f"Target-{target}-{scan_id}-{asset_id}",
+                hosts=[target],
+                port_list_id=port_list_id,
+                **target_cred_kwargs,
+            )
             if AliveTest is not None:
                 kwargs["alive_test"] = AliveTest.SCAN_CONFIG_DEFAULT
-            if ssh_cred_id is not None:
-                kwargs["ssh_credential_id"] = ssh_cred_id
-                if ssh_cred.port is not None:
-                    kwargs["ssh_credential_port"] = ssh_cred.port
-            if smb_cred_id is not None:
-                kwargs["smb_credential_id"] = smb_cred_id
 
             res = gmp.create_target(**kwargs)
             if res.get("status") != "201":

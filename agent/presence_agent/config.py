@@ -23,6 +23,8 @@ class Config:
     nuclei_timeout_seconds: int
     ssh_audit_timeout_seconds: int
     smb_audit_timeout_seconds: int
+    esxi_audit_timeout_seconds: int
+    snmp_audit_timeout_seconds: int
     state_path: Path
 
     @classmethod
@@ -50,5 +52,7 @@ class Config:
             nuclei_timeout_seconds=int(os.environ.get("NUCLEI_TIMEOUT_SECONDS", 600)),
             ssh_audit_timeout_seconds=int(os.environ.get("SSH_AUDIT_TIMEOUT_SECONDS", 20)),
             smb_audit_timeout_seconds=int(os.environ.get("SMB_AUDIT_TIMEOUT_SECONDS", 60)),
+            esxi_audit_timeout_seconds=int(os.environ.get("ESXI_AUDIT_TIMEOUT_SECONDS", 20)),
+            snmp_audit_timeout_seconds=int(os.environ.get("SNMP_AUDIT_TIMEOUT_SECONDS", 15)),
             state_path=Path(state_path).expanduser() if state_path else DEFAULT_STATE_PATH,
         )

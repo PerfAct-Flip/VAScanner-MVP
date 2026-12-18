@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     openvas_poll_timeout_seconds: int = 12 * 60 * 60
     openvas_socket_wait_seconds: int = 60
 
-    # Fernet key used to encrypt scan credentials (SSH/SMB/SNMP) at rest.
+    # Fernet key used to encrypt scan credentials (SSH/SMB/ESXi/SNMP) at rest.
     # Generate one with:
     #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     credential_encryption_key: str
