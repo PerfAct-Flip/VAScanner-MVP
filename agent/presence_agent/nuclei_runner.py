@@ -39,7 +39,7 @@ def _resolve_nuclei_binary(nuclei_binary: str) -> str:
 def verify_nuclei_binary(nuclei_binary: str) -> None:
     exe = _resolve_nuclei_binary(nuclei_binary)
     try:
-        result = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=20)
+        result = subprocess.run([exe, "-version", "-duc"], capture_output=True, text=True, timeout=20)
     except Exception as exc:
         raise Exception(f"nuclei binary '{exe}' failed a startup health check: {exc}") from exc
     if result.returncode != 0:

@@ -61,7 +61,7 @@ def _verify_nuclei_binary() -> None:
 
     exe = _resolve_nuclei_binary()
     try:
-        result = _run_with_tree_kill_on_timeout([exe, "-version"], timeout=20)
+        result = _run_with_tree_kill_on_timeout([exe, "-version", "-duc"], timeout=20)
     except Exception as exc:
         raise Exception(f"nuclei binary '{exe}' failed a startup health check: {exc}") from exc
 
