@@ -18,7 +18,7 @@ services:
       openvas:
         condition: service_started
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -34,7 +34,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U scanner"]
+      test: [ "CMD-SHELL", "pg_isready -U scanner" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -50,7 +50,7 @@ services:
       - "9392:9392"
     environment:
       - PUBLIC_HOSTNAME=localhost
-      - SKIPSYNC=true
+      - SKIPSYNC=false
       - USERNAME=admin
       - PASSWORD=admin
     volumes:
