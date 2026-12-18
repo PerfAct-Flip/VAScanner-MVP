@@ -265,7 +265,7 @@ def _run_openvas_scan(scan_id: int, asset_id: int, target: str, se: ScanEngine, 
                 **target_cred_kwargs,
             )
             if AliveTest is not None:
-                kwargs["alive_test"] = AliveTest.SCAN_CONFIG_DEFAULT
+                kwargs["alive_test"] = AliveTest.CONSIDER_ALIVE
 
             res = gmp.create_target(**kwargs)
             if res.get("status") != "201":
