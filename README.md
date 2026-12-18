@@ -113,6 +113,45 @@ to trust end-to-end.
 
 Swagger UI: http://127.0.0.1:8000/docs
 
+### Option C — Deploying on a Dedicated Linux Device & Connecting Your Network
+
+1. **Prerequisites on the Linux scanner host**:
+   - Docker & Docker Compose v2 (`docker compose version`), Git.
+   - Allow inbound TCP `8088` if accessing the Web UI/API from other devices (`http://<SCANNER_IP>:8088`).
+   - Outbound access to target devices (`22/tcp` SSH, `445/tcp` SMB, `443/tcp` ESXi, `161/udp` SNMP).
+   - *(4 GB RAM devices, e.g. Manjaro)*: Add a 4 GB+ swap file if running the `openvas` container with `SKIPSYNC=false`.
+
+2. **Configure `.env` and start the stack**:
+   ```bash
+   cp .env.example .env
+   python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+   Paste the generated key into `CREDENTIAL_ENCRYPTION_KEY=` in `.env`.
+   For authenticated external OpenVAS checks, set `OPENVAS_SCAN_CONFIG_NAME=Full and fast` in `.env` and `SKIPSYNC=false` in `docker-compose.yml`, then start:
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. **Start the Presence Agent** (for internal LAN discovery & authenticated SSH/SMB/ESXi/SNMP audits):
+   ```bash
+   cd agent
+   docker build -t presence-agent:local .
+   docker run -d --name presence-agent \
+     --restart unless-stopped \
+     --network host \
+     --cap-add NET_RAW --cap-add NET_ADMIN \
+     -e BACKEND_URL=http://<SCANNER_IP>:8088 \
+     -e AGENT_NAME=linux-scanner-agent \
+     -v presence_agent_data:/data \
+     presence-agent:local
+   ```
+   Verify the agent is `online` at `http://<SCANNER_IP>:8088/agents`.
+
+4. **Connect & scan your current devices**:
+   - Open `http://<SCANNER_IP>:8088` from any device on your network.
+   - Add target devices under **Assets** (or use **Discovery** on an **Internal** scan).
+   - Start a scan under **Scans** → **New scan** and attach matching credentials (`SSH`, `SMB`, `ESXi`, or `SNMP` — see [TESTING.md](TESTING.md) for target prerequisites and `curl` examples).
+
 ## Workflow
 
 1. Add assets (`hostname` and/or `ip_address`).
